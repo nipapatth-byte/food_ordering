@@ -24,9 +24,6 @@ class _ProfileTabState extends State<ProfileTab> {
   final String _selectedRole = 'customer';
   bool _isRegisterMode = false;
   String? _errorText;
-  String _profileName = '';
-  String _profilePhone = '';
-  String _profileAddress = '';
 
   @override
   void dispose() {
@@ -61,13 +58,6 @@ class _ProfileTabState extends State<ProfileTab> {
     final profileName = auth.profile['displayName']?.toString().trim() ?? '';
     final profilePhone = auth.profile['phone']?.toString().trim() ?? '';
     final profileAddress = auth.profile['address']?.toString().trim() ?? '';
-    if (_profileName != profileName ||
-        _profilePhone != profilePhone ||
-        _profileAddress != profileAddress) {
-      _profileName = profileName;
-      _profilePhone = profilePhone;
-      _profileAddress = profileAddress;
-    }
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
       children: [
@@ -82,7 +72,7 @@ class _ProfileTabState extends State<ProfileTab> {
         const SizedBox(height: 14),
         Center(
           child: Text(
-            _profileName,
+            profileName,
             style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
           ),
         ),
@@ -96,26 +86,23 @@ class _ProfileTabState extends State<ProfileTab> {
         const SizedBox(height: 12),
         _ProfileCard(
           label: 'ชื่อ-นามสกุล',
-          value: _profileName,
-          onEdit: () => _editValue('ชื่อ-นามสกุล', _profileName, (value) {
-            setState(() => _profileName = value);
+          value: profileName,
+          onEdit: () => _editValue('ชื่อ-นามสกุล', profileName, (value) {
             context.read<AuthProvider>().updateProfile(displayName: value);
           }),
         ),
         _ProfileCard(label: 'อีเมล', value: email, onEdit: null),
         _ProfileCard(
           label: 'เบอร์โทร',
-          value: _profilePhone,
-          onEdit: () => _editValue('เบอร์โทร', _profilePhone, (value) {
-            setState(() => _profilePhone = value);
+          value: profilePhone,
+          onEdit: () => _editValue('เบอร์โทร', profilePhone, (value) {
             context.read<AuthProvider>().updateProfile(phone: value);
           }),
         ),
         _ProfileCard(
           label: 'ที่อยู่จัดส่ง',
-          value: _profileAddress,
-          onEdit: () => _editValue('ที่อยู่จัดส่ง', _profileAddress, (value) {
-            setState(() => _profileAddress = value);
+          value: profileAddress,
+          onEdit: () => _editValue('ที่อยู่จัดส่ง', profileAddress, (value) {
             context.read<AuthProvider>().updateProfile(address: value);
           }),
         ),
@@ -179,6 +166,7 @@ class _ProfileTabState extends State<ProfileTab> {
     ValueChanged<String> onSaved,
   ) async {
     final controller = TextEditingController(text: currentValue);
+
     final value = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -190,19 +178,29 @@ class _ProfileTabState extends State<ProfileTab> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: () {
+              Navigator.pop(dialogContext);
+            },
             child: const Text('ยกเลิก'),
           ),
           ElevatedButton(
-            onPressed: () =>
-                Navigator.pop(dialogContext, controller.text.trim()),
+            onPressed: () {
+              Navigator.pop(dialogContext, controller.text.trim());
+            },
             child: const Text('บันทึก'),
           ),
         ],
       ),
     );
-    controller.dispose();
-    if (value != null && value.isNotEmpty) onSaved(value);
+
+    // รอให้ Dialog ถูกถอดออกจาก Widget Tree ก่อน
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      controller.dispose();
+    });
+
+    if (value != null && value.isNotEmpty) {
+      onSaved(value);
+    }
   }
 
   Widget _buildAuthForm(AuthProvider auth) {

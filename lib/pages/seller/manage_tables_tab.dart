@@ -122,55 +122,16 @@ class _ManageTablesTabState extends State<ManageTablesTab> {
     BuildContext context,
     TableModel table,
   ) async {
-    final numberCtrl = TextEditingController(text: '${table.tableNumber}');
-    final seatCtrl = TextEditingController(text: '${table.seatCount}');
     await showDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('แก้ไขโต๊ะ ${table.tableNumber}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: numberCtrl,
-              decoration: const InputDecoration(labelText: 'หมายเลขโต๊ะ'),
-              keyboardType: TextInputType.number,
-            ),
-            TextField(
-              controller: seatCtrl,
-              decoration: const InputDecoration(labelText: 'จำนวนที่นั่ง'),
-              keyboardType: TextInputType.number,
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('ยกเลิก'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final number = int.tryParse(numberCtrl.text.trim());
-              final seats = int.tryParse(seatCtrl.text.trim());
-              if (number == null ||
-                  seats == null ||
-                  number <= 0 ||
-                  seats <= 0) {
-                return;
-              }
-              await FirebaseFirestore.instance
-                  .collection('tables')
-                  .doc(table.id)
-                  .update({'tableNumber': number, 'seatCount': seats});
-              if (dialogContext.mounted) Navigator.pop(dialogContext);
-            },
-            child: const Text('บันทึก'),
-          ),
-        ],
+      builder: (_) => _EditTableDialog(
+        table: table,
+        onSave: (number, seats) => FirebaseFirestore.instance
+            .collection('tables')
+            .doc(table.id)
+            .update({'tableNumber': number, 'seatCount': seats}),
       ),
     );
-    numberCtrl.dispose();
-    seatCtrl.dispose();
   }
 
   Future<void> _confirmDeleteTable(
@@ -306,6 +267,7 @@ class _ManageTablesTabState extends State<ManageTablesTab> {
                 final reservations = _todayReservationsForTable(
                   snapshot.data ?? initialTodayReservations,
                   table.id,
+                  table.tableNumber,
                 );
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -388,32 +350,44 @@ class _ManageTablesTabState extends State<ManageTablesTab> {
 // กรอง + เรียงการจองของโต๊ะเดียว เฉพาะที่จองไว้สำหรับ "วันนี้" ตามเวลา
 // ใช้ร่วมกันทั้งตอนแสดง badge จำนวนคิวบนการ์ดโต๊ะ และในหน้าตารางเวลาของโต๊ะ
 List<ReservationModel> _todayReservationsForTable(
-  List<ReservationModel> all,
+  List<ReservationModel> reservations,
   String tableId,
+  int tableNumber,
 ) {
-  bool isToday(DateTime? date) {
-    if (date == null) return false;
-    final now = DateTime.now();
-    return date.year == now.year &&
+  final now = DateTime.now();
+
+  final result = reservations.where((reservation) {
+    final date = reservation.reservationDate?.toLocal();
+
+    // รองรับรายการเก่าที่เก็บ tableId เป็นหมายเลขโต๊ะแทน document ID
+    final sameTable =
+        reservation.tableId == tableId ||
+        reservation.tableId == tableNumber.toString();
+
+    final today =
+        date != null &&
+        date.year == now.year &&
         date.month == now.month &&
         date.day == now.day;
-  }
 
-  final filtered =
-      all
-          .where(
-            (reservation) =>
-                reservation.tableId == tableId &&
-                reservation.status != 'cancelled' &&
-                isToday(reservation.reservationDate),
-          )
-          .toList()
-        ..sort((a, b) {
-          final aTime = a.reservationTime ?? '';
-          final bTime = b.reservationTime ?? '';
-          return aTime.compareTo(bTime);
-        });
-  return filtered;
+    final active = reservation.status != 'cancelled';
+
+    debugPrint(
+      'CHECK RESERVATION: '
+      'tableId=${reservation.tableId} '
+      'targetTable=$tableId '
+      'date=$date '
+      'today=$today '
+      'status=${reservation.status} '
+      'sameTable=$sameTable',
+    );
+
+    return sameTable && today && active;
+  }).toList();
+
+  debugPrint('TABLE $tableId TODAY RESERVATIONS = ${result.length}');
+
+  return result;
 }
 
 class _SectionToggle extends StatelessWidget {
@@ -527,7 +501,33 @@ class _TablesView extends StatelessWidget {
         return StreamBuilder<List<ReservationModel>>(
           stream: service.streamAllReservations(),
           builder: (context, reservationSnapshot) {
+            if (reservationSnapshot.hasError) {
+              return Center(
+                child: Text(
+                  'โหลดการจองไม่สำเร็จ: ${reservationSnapshot.error}',
+                  style: const TextStyle(color: Colors.white),
+                ),
+              );
+            }
+
+            if (reservationSnapshot.connectionState ==
+                ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
+
             final allReservations = reservationSnapshot.data ?? [];
+
+            debugPrint('จำนวนการจองทั้งหมด: ${allReservations.length}');
+
+            for (final reservation in allReservations) {
+              debugPrint(
+                'reservation: '
+                'id=${reservation.id}, '
+                'tableId=${reservation.tableId}, '
+                'date=${reservation.reservationDate}, '
+                'status=${reservation.status}',
+              );
+            }
             return LayoutBuilder(
               builder: (context, constraints) {
                 final width = constraints.maxWidth;
@@ -565,6 +565,7 @@ class _TablesView extends StatelessWidget {
                     final todayReservations = _todayReservationsForTable(
                       allReservations,
                       table.id,
+                      table.tableNumber,
                     );
                     return _TableCard(
                       table: table,
@@ -992,6 +993,113 @@ class _StatusAction extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
       child: Text(label, style: const TextStyle(fontWeight: FontWeight.w900)),
+    );
+  }
+}
+
+class _EditTableDialog extends StatefulWidget {
+  final TableModel table;
+  final Future<void> Function(int number, int seats) onSave;
+
+  const _EditTableDialog({required this.table, required this.onSave});
+
+  @override
+  State<_EditTableDialog> createState() => _EditTableDialogState();
+}
+
+class _EditTableDialogState extends State<_EditTableDialog> {
+  late final TextEditingController _numberController;
+  late final TextEditingController _seatController;
+  String? _errorMessage;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _numberController = TextEditingController(
+      text: '${widget.table.tableNumber}',
+    );
+    _seatController = TextEditingController(text: '${widget.table.seatCount}');
+  }
+
+  @override
+  void dispose() {
+    _numberController.dispose();
+    _seatController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final number = int.tryParse(_numberController.text.trim());
+    final seats = int.tryParse(_seatController.text.trim());
+    if (number == null || seats == null || number <= 0 || seats <= 0) {
+      setState(
+        () => _errorMessage = 'กรุณากรอกหมายเลขโต๊ะและจำนวนที่นั่งให้ถูกต้อง',
+      );
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.onSave(number, seats);
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _isSaving = false;
+          _errorMessage = 'บันทึกข้อมูลไม่สำเร็จ: $error';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('แก้ไขโต๊ะ ${widget.table.tableNumber}'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _numberController,
+            enabled: !_isSaving,
+            decoration: const InputDecoration(labelText: 'หมายเลขโต๊ะ'),
+            keyboardType: TextInputType.number,
+          ),
+          TextField(
+            controller: _seatController,
+            enabled: !_isSaving,
+            decoration: const InputDecoration(labelText: 'จำนวนที่นั่ง'),
+            keyboardType: TextInputType.number,
+          ),
+          if (_errorMessage != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _errorMessage!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+          child: const Text('ยกเลิก'),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _save,
+          child: _isSaving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('บันทึก'),
+        ),
+      ],
     );
   }
 }
